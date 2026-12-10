@@ -26,6 +26,8 @@ data class ScannerSettings(
   val outputFormat: ScanOutputFormat = ScanOutputFormat.PDF,
   val autoEnhance: Boolean = true,
   val autoConnectOnAttach: Boolean = true,
+  val customSaveFolderUri: String = "",
+  val customSaveFolderLabel: String = "",
 )
 
 class ScannerSettingsStore(private val context: Context) {
@@ -37,6 +39,8 @@ class ScannerSettingsStore(private val context: Context) {
     val OUTPUT_FORMAT = stringPreferencesKey("scan_output_format")
     val AUTO_ENHANCE = booleanPreferencesKey("auto_enhance")
     val AUTO_CONNECT = booleanPreferencesKey("auto_connect_on_attach")
+    val CUSTOM_SAVE_FOLDER_URI = stringPreferencesKey("custom_save_folder_uri")
+    val CUSTOM_SAVE_FOLDER_LABEL = stringPreferencesKey("custom_save_folder_label")
   }
 
   val settingsFlow: Flow<ScannerSettings> =
@@ -56,6 +60,8 @@ class ScannerSettingsStore(private val context: Context) {
           outputFormat = enumValueOrDefault(prefs[Keys.OUTPUT_FORMAT], ScanOutputFormat.PDF),
           autoEnhance = prefs[Keys.AUTO_ENHANCE] ?: true,
           autoConnectOnAttach = prefs[Keys.AUTO_CONNECT] ?: true,
+          customSaveFolderUri = prefs[Keys.CUSTOM_SAVE_FOLDER_URI].orEmpty(),
+          customSaveFolderLabel = prefs[Keys.CUSTOM_SAVE_FOLDER_LABEL].orEmpty(),
         )
       }
 
@@ -69,6 +75,8 @@ class ScannerSettingsStore(private val context: Context) {
           outputFormat = enumValueOrDefault(prefs[Keys.OUTPUT_FORMAT], ScanOutputFormat.PDF),
           autoEnhance = prefs[Keys.AUTO_ENHANCE] ?: true,
           autoConnectOnAttach = prefs[Keys.AUTO_CONNECT] ?: true,
+          customSaveFolderUri = prefs[Keys.CUSTOM_SAVE_FOLDER_URI].orEmpty(),
+          customSaveFolderLabel = prefs[Keys.CUSTOM_SAVE_FOLDER_LABEL].orEmpty(),
         )
       val next = transform(current)
       prefs[Keys.DPI] = next.dpi.name
@@ -77,6 +85,8 @@ class ScannerSettingsStore(private val context: Context) {
       prefs[Keys.OUTPUT_FORMAT] = next.outputFormat.name
       prefs[Keys.AUTO_ENHANCE] = next.autoEnhance
       prefs[Keys.AUTO_CONNECT] = next.autoConnectOnAttach
+      prefs[Keys.CUSTOM_SAVE_FOLDER_URI] = next.customSaveFolderUri
+      prefs[Keys.CUSTOM_SAVE_FOLDER_LABEL] = next.customSaveFolderLabel
     }
   }
 

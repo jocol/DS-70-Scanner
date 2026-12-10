@@ -5,15 +5,24 @@ import android.content.Context
 import android.content.pm.PackageManager
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
 import com.example.data.local.Ds70Database
 import com.example.data.local.ErrorCategory
 import com.example.data.local.ErrorLogEntity
 import com.example.data.local.ErrorSeverity
+import com.example.data.local.ScanRecordEntity
+import com.example.data.local.ScannerSettingsStore
+import com.example.data.logging.ErrorLogger
 import com.example.usb.EscI2Exception
 import com.example.usb.EscI2Protocol
 import com.example.usb.ScanColorMode
+import com.example.usb.ScanDocumentExporter
 import com.example.usb.ScanDpi
+import com.example.usb.ScanOutputFormat
 import com.example.usb.ScanPageSize
+import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
@@ -157,6 +166,87 @@ class ExampleRobolectricTest {
       assertEquals(1, dao.observeUnresolvedCount().first())
       dao.setResolved(id, true)
       assertEquals(0, dao.observeUnresolvedCount().first())
+    } finally {
+      db.close()
+    }
+  }
+
+  @Test
+  fun `scan records update pdf stats and exporter logs missing pdf append`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = Room.inMemoryDatabaseBuilder(context, Ds70Database::class.java).allowMainThreadQueries().build()
+    try {
+      val scanDao = db.scanRecordDao()
+      val errorDao = db.errorLogDao()
+      val recordId =
+        scanDao.insert(
+          ScanRecordEntity(
+            title = "Invoice_Batch",
+            filePath = "/tmp/invoice.pdf",
+            thumbnailPath = "/tmp/invoice_thumb.jpg",
+            format = ScanOutputFormat.PDF.name,
+            mimeType = ScanOutputFormat.PDF.mimeType,
+            pageCount = 1,
+            dpi = 300,
+            colorMode = "Color (24-bit)",
+            pageSize = "A4",
+            byteSize = 1024L,
+            deviceLabel = "Epson WorkForce DS-70",
+            timestampMs = 1000L,
+          )
+        )
+
+      scanDao.updatePdfStats(id = recordId, pageCount = 3, byteSize = 4096L, timestampMs = 2000L)
+      val updated = scanDao.observeAll().first().single()
+      assertEquals(3, updated.pageCount)
+      assertEquals(4096L, updated.byteSize)
+      assertEquals(2000L, updated.timestampMs)
+
+      val exporter = ScanDocumentExporter(context, ErrorLogger(errorDao))
+      val page = Bitmap.createBitmap(120, 160, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+      val missingResult =
+        exporter.appendPagesToPdf(
+          existingPdfPath = "${context.filesDir.absolutePath}/does_not_exist.pdf",
+          newPages = listOf(page),
+          pageSize = ScanPageSize.A4,
+        )
+      assertTrue(missingResult.isFailure)
+      assertEquals(1, errorDao.observeTotalCount().first())
+    } finally {
+      db.close()
+    }
+  }
+
+  @Test
+  fun `custom save folder preference and custom uri export work cleanly`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = Room.inMemoryDatabaseBuilder(context, Ds70Database::class.java).allowMainThreadQueries().build()
+    try {
+      val store = ScannerSettingsStore(context)
+      store.updateSettings {
+        it.copy(
+          customSaveFolderUri = "content://com.android.externalstorage.documents/tree/primary%3ADocuments",
+          customSaveFolderLabel = "Documents",
+        )
+      }
+      val savedSettings = store.settingsFlow.first()
+      assertEquals("Documents", savedSettings.customSaveFolderLabel)
+      assertTrue(savedSettings.customSaveFolderUri.contains("Documents"))
+
+      val srcFile = File(context.cacheDir, "sample_scan.jpg").apply {
+        writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02, 0xFF.toByte(), 0xD9.toByte()))
+      }
+      val dstFile = File(context.cacheDir, "custom_location_copy.jpg")
+      if (dstFile.exists()) dstFile.delete()
+
+      val exporter = ScanDocumentExporter(context, ErrorLogger(db.errorLogDao()))
+      val copyResult = exporter.copyFileToUri(srcFile.absolutePath, Uri.fromFile(dstFile))
+      assertTrue(copyResult.isSuccess)
+      assertTrue(dstFile.exists())
+      assertArrayEquals(srcFile.readBytes(), dstFile.readBytes())
+
+      srcFile.delete()
+      dstFile.delete()
     } finally {
       db.close()
     }

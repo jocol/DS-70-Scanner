@@ -277,10 +277,10 @@ class EpsonDs70UsbManager(
     connectedDeviceInfo = chosen
 
     return try {
-      // Step 1: Enter ESC/I-2 mode via FS X (0x1C 0x58)
-      enterEscI2ModeLocked(connection, inEp, outEp)
-      // Step 2: Query INFO + STAT
-      val status = probeHardwareStatusLocked(connection, inEp, outEp)
+      // Step 1: Verify ESC/I-2 mode (probe STAT first so already-active sessions avoid FS X framing desync)
+      val initialStatus = enterEscI2ModeLocked(connection, inEp, outEp)
+      // Step 2: Query feeder status via STAT (with NAK recovery)
+      val status = initialStatus ?: probeHardwareStatusLocked(connection, inEp, outEp)
       _connectionState.value = UsbConnectionState.Connected(chosen, status)
       Result.success(status)
     } catch (err: EscI2Exception) {
@@ -468,6 +468,7 @@ class EpsonDs70UsbManager(
 
           _connectionState.value =
             UsbConnectionState.Scanning(device, "Reconnecting DS-70 USB...", totalBytes)
+          delay(PRE_CLOSE_SETTLE_DELAY_MS)
           closeActiveHandle()
           _connectionState.value = UsbConnectionState.Disconnected
           delay(POST_SCAN_RECONNECT_DELAY_MS)
@@ -475,7 +476,11 @@ class EpsonDs70UsbManager(
             refreshDevices().firstOrNull {
               it.deviceName == device.deviceName || it.isDs70Model || it.isEpsonVendor
             } ?: device
-          connectLocked(refreshed)
+          val reconnectResult = connectLocked(refreshed)
+          if (reconnectResult.isFailure) {
+            delay(POST_SCAN_RECONNECT_DELAY_MS)
+            connectLocked(refreshed)
+          }
 
           Result.success(bitmap)
         } catch (err: EscI2Exception) {
@@ -569,7 +574,32 @@ class EpsonDs70UsbManager(
     connection: UsbDeviceConnection,
     inEp: UsbEndpoint,
     outEp: UsbEndpoint,
-  ) {
+  ): Ds70HardwareStatus? {
+    // First probe with a valid 12-byte STAT command: if DS-70 is already in ESC/I-2 mode
+    // (e.g., after scanning a page and reconnecting USB), sending 2-byte FS X (0x1C 0x58)
+    // can desynchronize the 12-byte ESC/I-2 header parser and cause NAK on the next command.
+    val alreadyActive =
+      runCatching {
+        val reply =
+          sendAndReadReply(
+            connection = connection,
+            outEp = outEp,
+            inEp = inEp,
+            command = EscI2Protocol.CMD_STAT,
+            readTimeoutMs = FSX_REPLY_TIMEOUT_MS,
+          )
+        if (reply.command == EscI2Protocol.CMD_INVD || reply.command == EscI2Protocol.CMD_UNKN) {
+          null
+        } else {
+          EscI2Protocol.parseHardwareStatus(reply)
+        }
+      }.getOrNull()
+    if (alreadyActive != null) {
+      return alreadyActive
+    }
+
+    drainBulkInLocked(connection, inEp, DRAIN_TIMEOUT_MS)
+
     val fsx = EscI2Protocol.ENTER_ESCI2_COMMAND
     val sent = connection.bulkTransfer(outEp, fsx, fsx.size, COMMAND_TIMEOUT_MS)
     if (sent < 0) {
@@ -582,20 +612,12 @@ class EpsonDs70UsbManager(
 
     val rxBuf = ByteArray(inEp.maxPacketSize.coerceAtLeast(64))
     val read = connection.bulkTransfer(inEp, rxBuf, rxBuf.size, FSX_REPLY_TIMEOUT_MS)
-    if (read <= 0) {
-      // Some firmware versions stay silent if already in ESC/I-2 mode; INFO will verify.
-      return
+    if (read > 0 && rxBuf[0] == EscI2Protocol.BYTE_NAK) {
+      // Allow ESC/I-2 parser to settle and drain any residual response bytes
+      Thread.sleep(NAK_SETTLE_DELAY_MS)
+      drainBulkInLocked(connection, inEp, DRAIN_TIMEOUT_MS)
     }
-    // 0x06 = ACK (switched into ESC/I-2); 0x15 = NAK (often means already in ESC/I-2 mode).
-    if (rxBuf[0] == EscI2Protocol.BYTE_NAK) {
-      // Attempt to clear any stuck transaction state before INFO probe
-      runCatching {
-        val canPacket = EscI2Protocol.buildHeader(EscI2Protocol.CMD_CAN)
-        connection.bulkTransfer(outEp, canPacket, canPacket.size, 500)
-        val drain = ByteArray(inEp.maxPacketSize.coerceAtLeast(64))
-        connection.bulkTransfer(inEp, drain, drain.size, 500)
-      }
-    }
+    return null
   }
 
   private fun probeHardwareStatusLocked(
@@ -603,11 +625,57 @@ class EpsonDs70UsbManager(
     inEp: UsbEndpoint,
     outEp: UsbEndpoint,
   ): Ds70HardwareStatus {
-    val infoReply = sendAndReadReply(connection, outEp, inEp, EscI2Protocol.CMD_INFO)
-    val statReply =
-      runCatching { sendAndReadReply(connection, outEp, inEp, EscI2Protocol.CMD_STAT) }
-        .getOrElse { infoReply }
-    return EscI2Protocol.parseHardwareStatus(statReply)
+    var lastError: EscI2Exception? = null
+    for (attempt in 1..STATUS_RETRY_ATTEMPTS) {
+      try {
+        val statReply =
+          sendAndReadReply(connection, outEp, inEp, EscI2Protocol.CMD_STAT)
+        return EscI2Protocol.parseHardwareStatus(statReply)
+      } catch (err: EscI2Exception) {
+        lastError = err
+        val isUnkn = err.message.contains("UNKN", ignoreCase = true)
+        val isNak = err.message.contains("NAK", ignoreCase = true)
+        if (isUnkn) {
+          val infoReply = sendAndReadReply(connection, outEp, inEp, EscI2Protocol.CMD_INFO)
+          return EscI2Protocol.parseHardwareStatus(infoReply)
+        }
+        if (!isNak || attempt == STATUS_RETRY_ATTEMPTS) {
+          throw err
+        }
+        Thread.sleep(NAK_SETTLE_DELAY_MS)
+        drainBulkInLocked(connection, inEp, DRAIN_TIMEOUT_MS)
+        if (attempt == STATUS_RETRY_ATTEMPTS - 1) {
+          runCatching {
+            connection.bulkTransfer(
+              outEp,
+              EscI2Protocol.ENTER_ESCI2_COMMAND,
+              EscI2Protocol.ENTER_ESCI2_COMMAND.size,
+              COMMAND_TIMEOUT_MS,
+            )
+            val rx = ByteArray(inEp.maxPacketSize.coerceAtLeast(64))
+            connection.bulkTransfer(inEp, rx, rx.size, FSX_REPLY_TIMEOUT_MS)
+            drainBulkInLocked(connection, inEp, DRAIN_TIMEOUT_MS)
+          }
+        }
+      }
+    }
+    throw lastError
+      ?: EscI2Exception(
+        category = ErrorCategory.ESCI2_PROTOCOL,
+        message = "Failed to query DS-70 feeder status",
+      )
+  }
+
+  private fun drainBulkInLocked(
+    connection: UsbDeviceConnection,
+    inEp: UsbEndpoint,
+    timeoutMs: Int,
+  ) {
+    val drain = ByteArray(inEp.maxPacketSize.coerceAtLeast(64))
+    repeat(2) {
+      val n = connection.bulkTransfer(inEp, drain, drain.size, timeoutMs)
+      if (n <= 0) return
+    }
   }
 
   private fun sendParametersWithFallback(
@@ -913,9 +981,13 @@ class EpsonDs70UsbManager(
     const val ACTION_USB_PERMISSION = "com.example.ds70.USB_PERMISSION"
     private const val COMMAND_TIMEOUT_MS = 3_000
     private const val FSX_REPLY_TIMEOUT_MS = 800
+    private const val DRAIN_TIMEOUT_MS = 80
     private const val SCAN_READ_TIMEOUT_MS = 12_000
     private const val MAX_SCAN_CHUNKS = 8_192
     private const val MAX_EMPTY_IMG_REPLIES = 16
-    private const val POST_SCAN_RECONNECT_DELAY_MS = 250L
+    private const val PRE_CLOSE_SETTLE_DELAY_MS = 150L
+    private const val POST_SCAN_RECONNECT_DELAY_MS = 350L
+    private const val NAK_SETTLE_DELAY_MS = 220L
+    private const val STATUS_RETRY_ATTEMPTS = 3
   }
 }

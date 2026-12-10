@@ -210,15 +210,21 @@ fun Ds70App(viewModel: Ds70ViewModel) {
                 onQueryStatus = viewModel::queryHardwareStatus,
                 onScanPage = viewModel::scanPageFromDs70,
                 onRotatePage = viewModel::rotateBatchPage,
+                onMovePage = viewModel::moveBatchPage,
                 onRemovePage = viewModel::removeBatchPage,
                 onClearBatch = viewModel::clearBatchPages,
                 onSaveBatch = viewModel::saveBatchAsDocument,
+                onSaveBatchToUri = viewModel::saveBatchAsDocumentToUri,
+                onStartAppendPdf = viewModel::startAddingPagesToPdf,
+                onCancelAppendPdf = viewModel::cancelAppendTargetPdf,
                 onSelectDpi = viewModel::updateDpi,
                 onSelectColorMode = viewModel::updateColorMode,
                 onSelectPageSize = viewModel::updatePageSize,
                 onSelectOutputFormat = viewModel::updateOutputFormat,
                 onToggleAutoEnhance = viewModel::updateAutoEnhance,
                 onToggleAutoConnect = viewModel::updateAutoConnect,
+                onSelectCustomSaveFolder = viewModel::setCustomSaveFolder,
+                onClearCustomSaveFolder = viewModel::clearCustomSaveFolder,
                 onOpenErrorLog = { navigateTopLevel(ErrorLogRoute) },
               )
             }
@@ -235,6 +241,10 @@ fun Ds70App(viewModel: Ds70ViewModel) {
                 onClearAllScans = viewModel::clearAllScans,
                 onExportScanToUri = viewModel::exportScanToUri,
                 onBuildShareIntent = viewModel::buildShareIntent,
+                onAddPagesToPdf = { record ->
+                  viewModel.startAddingPagesToPdf(record)
+                  navigateTopLevel(ScannerRoute)
+                },
                 onShowFeedback = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
               )
             }

@@ -21,6 +21,7 @@ import com.example.usb.ScanOutputFormat
 import com.example.usb.ScanPageSize
 import com.example.usb.UsbConnectionState
 import com.example.usb.UsbDeviceInfo
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +42,8 @@ data class Ds70UiState(
   val settings: ScannerSettings = ScannerSettings(),
   val batchPages: List<Bitmap> = emptyList(),
   val isSavingBatch: Boolean = false,
+  val appendTargetPdf: ScanRecordEntity? = null,
+  val latestSavedPdf: ScanRecordEntity? = null,
   val totalScanCount: Int = 0,
   val unresolvedErrorCount: Int = 0,
   val totalErrorCount: Int = 0,
@@ -54,6 +57,7 @@ class Ds70ViewModel(
 
   private val _batchPages = MutableStateFlow<List<Bitmap>>(emptyList())
   private val _isSavingBatch = MutableStateFlow(false)
+  private val _appendTargetPdf = MutableStateFlow<ScanRecordEntity?>(null)
 
   private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 16)
   val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
@@ -73,6 +77,11 @@ class Ds70ViewModel(
   private val _errorSearchQuery = MutableStateFlow("")
   val errorSearchQuery: StateFlow<String> = _errorSearchQuery.asStateFlow()
 
+  private val latestSavedPdfFlow =
+    combine(repository.allScans, repository.latestScan) { allScans, _ ->
+      allScans.firstOrNull { it.format == ScanOutputFormat.PDF.name }
+    }
+
   val uiState: StateFlow<Ds70UiState> =
     combine(
         usbManager.isUsbHostSupported,
@@ -81,6 +90,8 @@ class Ds70ViewModel(
         repository.settings,
         _batchPages,
         _isSavingBatch,
+        _appendTargetPdf,
+        latestSavedPdfFlow,
         repository.scanCount,
         repository.unresolvedErrorCount,
         repository.totalErrorCount,
@@ -93,9 +104,11 @@ class Ds70ViewModel(
           settings = values[3] as ScannerSettings,
           batchPages = values[4] as List<Bitmap>,
           isSavingBatch = values[5] as Boolean,
-          totalScanCount = values[6] as Int,
-          unresolvedErrorCount = values[7] as Int,
-          totalErrorCount = values[8] as Int,
+          appendTargetPdf = values[6] as ScanRecordEntity?,
+          latestSavedPdf = values[7] as ScanRecordEntity?,
+          totalScanCount = values[8] as Int,
+          unresolvedErrorCount = values[9] as Int,
+          totalErrorCount = values[10] as Int,
         )
       }
       .stateIn(
@@ -227,6 +240,14 @@ class Ds70ViewModel(
     _batchPages.value = current
   }
 
+  fun moveBatchPage(fromIndex: Int, toIndex: Int) {
+    val current = _batchPages.value.toMutableList()
+    if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) return
+    val item = current.removeAt(fromIndex)
+    current.add(toIndex, item)
+    _batchPages.value = current
+  }
+
   fun removeBatchPage(index: Int) {
     val current = _batchPages.value.toMutableList()
     if (index !in current.indices) return
@@ -238,10 +259,32 @@ class Ds70ViewModel(
     _batchPages.value = emptyList()
   }
 
+  fun startAddingPagesToPdf(record: ScanRecordEntity) {
+    if (record.format != ScanOutputFormat.PDF.name) return
+    _appendTargetPdf.value = record
+    viewModelScope.launch {
+      repository.updateSettings { it.copy(outputFormat = ScanOutputFormat.PDF) }
+    }
+    _snackbarMessages.tryEmit("Scan pages to add to '${record.title}' (${record.pageCount} pg)")
+  }
+
+  fun cancelAppendTargetPdf() {
+    _appendTargetPdf.value = null
+  }
+
   fun saveBatchAsDocument(title: String) {
+    saveBatchInternal(title = title, explicitTargetUri = null)
+  }
+
+  fun saveBatchAsDocumentToUri(title: String, targetUri: Uri) {
+    saveBatchInternal(title = title, explicitTargetUri = targetUri)
+  }
+
+  private fun saveBatchInternal(title: String, explicitTargetUri: Uri?) {
     val pages = _batchPages.value
     if (pages.isEmpty() || _isSavingBatch.value) return
     val currentState = uiState.value
+    val targetPdf = _appendTargetPdf.value
     val deviceLabel =
       when (val st = currentState.usbState) {
         is UsbConnectionState.Connected -> st.device.productName
@@ -250,21 +293,126 @@ class Ds70ViewModel(
 
     viewModelScope.launch {
       _isSavingBatch.value = true
-      repository
-        .saveScannedDocument(
-          pages = pages,
-          title = title,
-          deviceLabel = deviceLabel,
-          currentSettings = currentState.settings,
-        )
-        .onSuccess { saved ->
+      val saveResult =
+        if (targetPdf != null) {
+          repository.appendPagesToSavedPdf(
+            existingRecord = targetPdf,
+            newPages = pages,
+            pageSize = currentState.settings.pageSize,
+          )
+        } else {
+          repository.saveScannedDocument(
+            pages = pages,
+            title = title,
+            deviceLabel = deviceLabel,
+            currentSettings = currentState.settings,
+          )
+        }
+
+      saveResult
+        .onSuccess { record ->
           _batchPages.value = emptyList()
-          _snackbarMessages.tryEmit("Saved ${saved.format}: ${saved.title}")
+          _appendTargetPdf.value = null
+
+          if (explicitTargetUri != null) {
+            val copyResult = exporter.copyFileToUri(record.filePath, explicitTargetUri)
+            copyResult
+              .onSuccess {
+                _snackbarMessages.tryEmit(
+                  if (targetPdf != null) {
+                    "Updated '${record.title}' (${record.pageCount} pg) & saved to chosen location"
+                  } else {
+                    "Saved ${record.format} to chosen location: ${record.title} (${record.pageCount} pg)"
+                  }
+                )
+              }
+              .onFailure {
+                _snackbarMessages.tryEmit(
+                  "Saved in App Library, but failed writing to chosen location — error logged"
+                )
+              }
+          } else {
+            val customFolderUri = currentState.settings.customSaveFolderUri
+            val customFolderLabel = currentState.settings.customSaveFolderLabel
+            if (customFolderUri.isNotBlank()) {
+              val destName = File(record.filePath).name
+              exporter
+                .copyFileToTreeFolder(
+                  sourcePath = record.filePath,
+                  treeUriString = customFolderUri,
+                  fileName = destName,
+                  mimeType = record.mimeType,
+                )
+                .onSuccess {
+                  _snackbarMessages.tryEmit(
+                    if (targetPdf != null) {
+                      "Updated '${record.title}' (${record.pageCount} pg) in $customFolderLabel"
+                    } else {
+                      "Saved ${record.format} (${record.pageCount} pg) to $customFolderLabel"
+                    }
+                  )
+                }
+                .onFailure {
+                  _snackbarMessages.tryEmit(
+                    "Saved in App Library, but failed copying to '$customFolderLabel' — error logged"
+                  )
+                }
+            } else {
+              _snackbarMessages.tryEmit(
+                if (targetPdf != null) {
+                  "Added ${pages.size} page(s) to '${record.title}' (now ${record.pageCount} pages)"
+                } else {
+                  "Saved ${record.format}: ${record.title} (${record.pageCount} pg)"
+                }
+              )
+            }
+          }
         }
         .onFailure { err ->
-          _snackbarMessages.tryEmit(err.message ?: "Failed to save scan — error logged")
+          _snackbarMessages.tryEmit(
+            err.message
+              ?: if (targetPdf != null) {
+                "Failed to append pages to PDF — error logged"
+              } else {
+                "Failed to save scan — error logged"
+              }
+          )
         }
       _isSavingBatch.value = false
+    }
+  }
+
+  fun setCustomSaveFolder(context: Context, treeUri: Uri) {
+    runCatching {
+      context.contentResolver.takePersistableUriPermission(
+        treeUri,
+        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+      )
+    }.onFailure { err ->
+      repository.errorLogger.logWarning(
+        category = ErrorCategory.STORAGE_IO,
+        message = "Could not persist folder permission across restarts",
+        sourceDetail = err.message ?: treeUri.toString(),
+      )
+    }
+    val label = exporter.resolveTreeFolderLabel(treeUri)
+    viewModelScope.launch {
+      repository.updateSettings {
+        it.copy(
+          customSaveFolderUri = treeUri.toString(),
+          customSaveFolderLabel = label,
+        )
+      }
+      _snackbarMessages.tryEmit("Default save folder set to '$label'")
+    }
+  }
+
+  fun clearCustomSaveFolder() {
+    viewModelScope.launch {
+      repository.updateSettings {
+        it.copy(customSaveFolderUri = "", customSaveFolderLabel = "")
+      }
+      _snackbarMessages.tryEmit("Save location reset to App Library only")
     }
   }
 
@@ -303,12 +451,21 @@ class Ds70ViewModel(
   fun updateScanMetadata(id: Long, title: String, notes: String) {
     viewModelScope.launch {
       repository.updateScanMetadata(id, title, notes)
+      _appendTargetPdf.value?.let { currentTarget ->
+        if (currentTarget.id == id) {
+          _appendTargetPdf.value =
+            currentTarget.copy(title = title.trim(), notes = notes.trim())
+        }
+      }
       _snackbarMessages.tryEmit("Scan details updated")
     }
   }
 
   fun deleteScan(record: ScanRecordEntity) {
     viewModelScope.launch {
+      if (_appendTargetPdf.value?.id == record.id) {
+        _appendTargetPdf.value = null
+      }
       repository.deleteScan(record)
       _snackbarMessages.tryEmit("Deleted '${record.title}'")
     }
@@ -317,6 +474,7 @@ class Ds70ViewModel(
   fun clearAllScans() {
     val current = filteredScans.value
     viewModelScope.launch {
+      _appendTargetPdf.value = null
       repository.clearAllScans(current)
       _snackbarMessages.tryEmit("Cleared saved scan documents")
     }

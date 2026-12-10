@@ -10,6 +10,7 @@ import com.example.data.local.ScannerSettings
 import com.example.data.local.ScannerSettingsStore
 import com.example.data.logging.ErrorLogger
 import com.example.usb.ScanDocumentExporter
+import com.example.usb.ScanPageSize
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -76,6 +77,47 @@ class ScannerRepository(
       errorLogger.logError(
         category = ErrorCategory.STORAGE_IO,
         message = "Failed to save scan record in Room database",
+        throwable = t,
+      )
+      Result.failure(t)
+    }
+  }
+
+  suspend fun appendPagesToSavedPdf(
+    existingRecord: ScanRecordEntity,
+    newPages: List<Bitmap>,
+    pageSize: ScanPageSize,
+  ): Result<ScanRecordEntity> {
+    val appendResult =
+      exporter.appendPagesToPdf(
+        existingPdfPath = existingRecord.filePath,
+        newPages = newPages,
+        pageSize = pageSize,
+      )
+    val appended =
+      appendResult.getOrElse { err ->
+        return Result.failure(err)
+      }
+
+    return try {
+      val now = System.currentTimeMillis()
+      scanRecordDao.updatePdfStats(
+        id = existingRecord.id,
+        pageCount = appended.totalPageCount,
+        byteSize = appended.byteSize,
+        timestampMs = now,
+      )
+      Result.success(
+        existingRecord.copy(
+          pageCount = appended.totalPageCount,
+          byteSize = appended.byteSize,
+          timestampMs = now,
+        )
+      )
+    } catch (t: Throwable) {
+      errorLogger.logError(
+        category = ErrorCategory.STORAGE_IO,
+        message = "Failed to update PDF page count in Room database",
         throwable = t,
       )
       Result.failure(t)

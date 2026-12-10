@@ -23,6 +23,11 @@ interface ScanRecordDao {
   @Query("UPDATE scan_records SET title = :title, notes = :notes WHERE id = :id")
   suspend fun updateMetadata(id: Long, title: String, notes: String)
 
+  @Query(
+    "UPDATE scan_records SET pageCount = :pageCount, byteSize = :byteSize, timestampMs = :timestampMs WHERE id = :id"
+  )
+  suspend fun updatePdfStats(id: Long, pageCount: Int, byteSize: Long, timestampMs: Long)
+
   @Query("DELETE FROM scan_records WHERE id = :id")
   suspend fun deleteById(id: Long)
 

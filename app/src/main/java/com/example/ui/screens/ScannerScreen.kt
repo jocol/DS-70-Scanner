@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -23,14 +27,22 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.NoteAdd
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Save
@@ -63,11 +75,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.ScanRecordEntity
 import com.example.ui.Ds70UiState
 import com.example.ui.components.StatusPill
 import com.example.usb.Ds70HardwareStatus
@@ -91,23 +105,45 @@ fun ScannerScreen(
   onQueryStatus: () -> Unit,
   onScanPage: () -> Unit,
   onRotatePage: (Int) -> Unit,
+  onMovePage: (Int, Int) -> Unit,
   onRemovePage: (Int) -> Unit,
   onClearBatch: () -> Unit,
   onSaveBatch: (String) -> Unit,
+  onSaveBatchToUri: (String, Uri) -> Unit,
+  onStartAppendPdf: (ScanRecordEntity) -> Unit,
+  onCancelAppendPdf: () -> Unit,
   onSelectDpi: (ScanDpi) -> Unit,
   onSelectColorMode: (ScanColorMode) -> Unit,
   onSelectPageSize: (ScanPageSize) -> Unit,
   onSelectOutputFormat: (ScanOutputFormat) -> Unit,
   onToggleAutoEnhance: (Boolean) -> Unit,
   onToggleAutoConnect: (Boolean) -> Unit,
+  onSelectCustomSaveFolder: (Context, Uri) -> Unit,
+  onClearCustomSaveFolder: () -> Unit,
   onOpenErrorLog: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val context = LocalContext.current
   val scrollState = rememberScrollState()
-  var documentTitle by remember(uiState.batchPages.size) {
+  val hasBatchPages = uiState.batchPages.isNotEmpty()
+  var documentTitle by remember(hasBatchPages) {
     val stamp = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US).format(Date())
     mutableStateOf("DS70_Scan_$stamp")
   }
+
+  val saveToCustomUriLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+      if (uri != null) {
+        onSaveBatchToUri(documentTitle, uri)
+      }
+    }
+
+  val chooseFolderLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+      if (uri != null) {
+        onSelectCustomSaveFolder(context, uri)
+      }
+    }
 
   Column(
     modifier = modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 16.dp),
@@ -186,6 +222,15 @@ fun ScannerScreen(
       onToggleAutoConnect = onToggleAutoConnect,
     )
 
+    // Target PDF Append Mode Banner
+    uiState.appendTargetPdf?.let { targetPdf ->
+      AppendTargetPdfBanner(
+        targetPdf = targetPdf,
+        pendingNewPages = uiState.batchPages.size,
+        onCancel = onCancelAppendPdf,
+      )
+    }
+
     // Scan Capture Action Card
     ScanActionCard(
       uiState = uiState,
@@ -193,18 +238,51 @@ fun ScannerScreen(
       onConnectDefault = { onConnectDevice(uiState.detectedDevices.firstOrNull()) },
     )
 
+    // Quick option to add pages to the most recently created PDF
+    if (uiState.batchPages.isEmpty() && uiState.appendTargetPdf == null) {
+      uiState.latestSavedPdf?.let { latestPdf ->
+        LatestPdfQuickAppendCard(
+          latestPdf = latestPdf,
+          onAddPages = { onStartAppendPdf(latestPdf) },
+        )
+      }
+    }
+
     // Active Multi-Page Scan Batch (if pages scanned)
     if (uiState.batchPages.isNotEmpty()) {
+      val isConnected = uiState.usbState is UsbConnectionState.Connected
+      val isScanning = uiState.usbState is UsbConnectionState.Scanning
       BatchPreviewCard(
         pages = uiState.batchPages,
         outputFormat = uiState.settings.outputFormat,
+        customSaveFolderLabel = uiState.settings.customSaveFolderLabel,
+        appendTargetPdf = uiState.appendTargetPdf,
         documentTitle = documentTitle,
+        isConnected = isConnected,
+        isScanning = isScanning,
         isSaving = uiState.isSavingBatch,
         onTitleChange = { documentTitle = it },
+        onAddAnotherPage =
+          if (isConnected) onScanPage
+          else {
+            { onConnectDevice(uiState.detectedDevices.firstOrNull()) }
+          },
         onRotatePage = onRotatePage,
+        onMovePage = onMovePage,
         onRemovePage = onRemovePage,
+        onSwitchToPdf = { onSelectOutputFormat(ScanOutputFormat.PDF) },
         onClearBatch = onClearBatch,
         onSaveBatch = { onSaveBatch(documentTitle) },
+        onSaveToCustomLocation = {
+          val baseName =
+            (uiState.appendTargetPdf?.title ?: documentTitle)
+              .trim()
+              .replace(Regex("[^A-Za-z0-9._-]"), "_")
+              .ifBlank { "DS70_Scan" }
+          val ext =
+            if (uiState.appendTargetPdf != null) "pdf" else uiState.settings.outputFormat.extension
+          saveToCustomUriLauncher.launch("$baseName.$ext")
+        },
       )
     }
 
@@ -216,6 +294,8 @@ fun ScannerScreen(
       onSelectPageSize = onSelectPageSize,
       onSelectOutputFormat = onSelectOutputFormat,
       onToggleAutoEnhance = onToggleAutoEnhance,
+      onChooseCustomSaveFolder = { chooseFolderLauncher.launch(null) },
+      onClearCustomSaveFolder = onClearCustomSaveFolder,
     )
 
     Spacer(modifier = Modifier.height(14.dp))
@@ -664,16 +744,122 @@ private fun ScanActionCard(
 }
 
 @Composable
+private fun AppendTargetPdfBanner(
+  targetPdf: ScanRecordEntity,
+  pendingNewPages: Int,
+  onCancel: () -> Unit,
+) {
+  Card(
+    modifier = Modifier.fillMaxWidth().testTag("append_target_pdf_banner"),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Icon(
+        imageVector = Icons.Default.PictureAsPdf,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+      )
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = "Adding Pages to Existing PDF",
+          style = MaterialTheme.typography.titleSmall,
+          color = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+        Text(
+          text =
+            "${targetPdf.title} • ${targetPdf.pageCount} existing page(s)" +
+              if (pendingNewPages > 0) " + $pendingNewPages new" else "",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSecondaryContainer,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      IconButton(
+        onClick = onCancel,
+        modifier = Modifier.testTag("cancel_append_pdf_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Default.Close,
+          contentDescription = "Cancel adding pages to PDF",
+          tint = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun LatestPdfQuickAppendCard(
+  latestPdf: ScanRecordEntity,
+  onAddPages: () -> Unit,
+) {
+  Surface(
+    shape = MaterialTheme.shapes.medium,
+    color = MaterialTheme.colorScheme.surfaceContainerLow,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+    modifier = Modifier.fillMaxWidth().testTag("latest_pdf_quick_append_card"),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Icon(
+        imageVector = Icons.Default.PictureAsPdf,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.size(22.dp),
+      )
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = "Last Created PDF: ${latestPdf.title}",
+          style = MaterialTheme.typography.labelLarge,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = "${latestPdf.pageCount} page${if (latestPdf.pageCount == 1) "" else "s"} • Add more scanned sheets",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      FilledTonalButton(
+        onClick = onAddPages,
+        modifier = Modifier.testTag("quick_add_pages_latest_pdf_button"),
+      ) {
+        Icon(Icons.Default.NoteAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("Add Pages")
+      }
+    }
+  }
+}
+
+@Composable
 private fun BatchPreviewCard(
   pages: List<Bitmap>,
   outputFormat: ScanOutputFormat,
+  customSaveFolderLabel: String,
+  appendTargetPdf: ScanRecordEntity?,
   documentTitle: String,
+  isConnected: Boolean,
+  isScanning: Boolean,
   isSaving: Boolean,
   onTitleChange: (String) -> Unit,
+  onAddAnotherPage: () -> Unit,
   onRotatePage: (Int) -> Unit,
+  onMovePage: (Int, Int) -> Unit,
   onRemovePage: (Int) -> Unit,
+  onSwitchToPdf: () -> Unit,
   onClearBatch: () -> Unit,
   onSaveBatch: () -> Unit,
+  onSaveToCustomLocation: () -> Unit,
 ) {
   Card(
     modifier = Modifier.fillMaxWidth().testTag("batch_preview_card"),
@@ -690,7 +876,9 @@ private fun BatchPreviewCard(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Text(
-          text = "Scanned Pages (${pages.size})",
+          text =
+            if (appendTargetPdf != null) "Pages to Append (${pages.size})"
+            else "Scanned Pages (${pages.size})",
           style = MaterialTheme.typography.titleMedium,
         )
         TextButton(onClick = onClearBatch) {
@@ -707,7 +895,7 @@ private fun BatchPreviewCard(
             shape = MaterialTheme.shapes.medium,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-            modifier = Modifier.width(150.dp),
+            modifier = Modifier.width(208.dp),
           ) {
             Column(modifier = Modifier.padding(8.dp)) {
               Box(
@@ -723,36 +911,68 @@ private fun BatchPreviewCard(
                   contentScale = ContentScale.Fit,
                   modifier = Modifier.fillMaxSize(),
                 )
+                Surface(
+                  shape = MaterialTheme.shapes.small,
+                  color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                  modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                ) {
+                  Text(
+                    text = "Pg ${index + 1}/${pages.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                  )
+                }
               }
-              Spacer(modifier = Modifier.height(6.dp))
+              Spacer(modifier = Modifier.height(4.dp))
               Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
               ) {
-                Text("Page ${index + 1}", style = MaterialTheme.typography.labelSmall)
-                Row {
+                if (pages.size > 1) {
                   IconButton(
-                    onClick = { onRotatePage(index) },
-                    modifier = Modifier.size(32.dp),
+                    onClick = { onMovePage(index, index - 1) },
+                    enabled = index > 0,
+                    modifier = Modifier.size(48.dp).testTag("move_page_left_$index"),
                   ) {
                     Icon(
-                      Icons.Default.RotateRight,
-                      contentDescription = "Rotate page 90 degrees",
-                      modifier = Modifier.size(18.dp),
+                      Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                      contentDescription = "Move page earlier",
+                      modifier = Modifier.size(20.dp),
                     )
                   }
                   IconButton(
-                    onClick = { onRemovePage(index) },
-                    modifier = Modifier.size(32.dp),
+                    onClick = { onMovePage(index, index + 1) },
+                    enabled = index < pages.lastIndex,
+                    modifier = Modifier.size(48.dp).testTag("move_page_right_$index"),
                   ) {
                     Icon(
-                      Icons.Default.Delete,
-                      contentDescription = "Remove page",
-                      tint = MaterialTheme.colorScheme.error,
-                      modifier = Modifier.size(18.dp),
+                      Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                      contentDescription = "Move page later",
+                      modifier = Modifier.size(20.dp),
                     )
                   }
+                }
+                IconButton(
+                  onClick = { onRotatePage(index) },
+                  modifier = Modifier.size(48.dp).testTag("rotate_page_$index"),
+                ) {
+                  Icon(
+                    Icons.Default.RotateRight,
+                    contentDescription = "Rotate page 90 degrees",
+                    modifier = Modifier.size(20.dp),
+                  )
+                }
+                IconButton(
+                  onClick = { onRemovePage(index) },
+                  modifier = Modifier.size(48.dp).testTag("remove_page_$index"),
+                ) {
+                  Icon(
+                    Icons.Default.Delete,
+                    contentDescription = "Remove page",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(20.dp),
+                  )
                 }
               }
             }
@@ -760,24 +980,96 @@ private fun BatchPreviewCard(
         }
       }
 
-      OutlinedTextField(
-        value = documentTitle,
-        onValueChange = onTitleChange,
-        label = { Text("Document Name") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().testTag("document_title_input"),
-      )
+      if (appendTargetPdf == null && pages.size > 1 && outputFormat != ScanOutputFormat.PDF) {
+        Surface(
+          shape = MaterialTheme.shapes.small,
+          color = MaterialTheme.colorScheme.tertiaryContainer,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "${outputFormat.label} saves only Page 1. Switch to PDF to save all ${pages.size} pages.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onTertiaryContainer,
+              modifier = Modifier.weight(1f),
+            )
+            TextButton(
+              onClick = onSwitchToPdf,
+              modifier = Modifier.testTag("switch_to_pdf_button"),
+            ) {
+              Text("Use PDF")
+            }
+          }
+        }
+      }
+
+      if (appendTargetPdf == null) {
+        OutlinedTextField(
+          value = documentTitle,
+          onValueChange = onTitleChange,
+          label = { Text("Document Name") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("document_title_input"),
+        )
+      }
+
+      FilledTonalButton(
+        onClick = onAddAnotherPage,
+        enabled = !isScanning && !isSaving,
+        modifier = Modifier.fillMaxWidth().testTag("add_next_page_button"),
+      ) {
+        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          when {
+            isScanning -> "Scanning next page..."
+            isConnected -> "Add Another Page via DS-70"
+            else -> "Connect DS-70 to Add Next Page"
+          }
+        )
+      }
 
       Button(
         onClick = onSaveBatch,
-        enabled = !isSaving,
+        enabled = !isSaving && !isScanning,
         modifier = Modifier.fillMaxWidth().testTag("save_document_button"),
       ) {
         Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(modifier = Modifier.width(8.dp))
         Text(
-          if (isSaving) "Saving ${outputFormat.label}..."
-          else "Save as ${outputFormat.label} (${pages.size} page${if (pages.size == 1) "" else "s"})"
+          text =
+            when {
+              isSaving && appendTargetPdf != null -> "Merging into PDF..."
+              isSaving -> "Saving ${outputFormat.label}..."
+              appendTargetPdf != null ->
+                "Add ${pages.size} Page${if (pages.size == 1) "" else "s"} to '${appendTargetPdf.title}'"
+              customSaveFolderLabel.isNotBlank() ->
+                "Save ${outputFormat.label} to '$customSaveFolderLabel' (${pages.size} pg)"
+              else ->
+                "Save as ${outputFormat.label} (${pages.size} page${if (pages.size == 1) "" else "s"})"
+            },
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+
+      OutlinedButton(
+        onClick = onSaveToCustomLocation,
+        enabled = !isSaving && !isScanning,
+        modifier = Modifier.fillMaxWidth().testTag("save_to_custom_location_button"),
+      ) {
+        Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          text =
+            if (appendTargetPdf != null) "Save Updated PDF to Custom Location..."
+            else "Save to Custom Location...",
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
         )
       }
     }
@@ -792,6 +1084,8 @@ private fun ScanSettingsCard(
   onSelectPageSize: (ScanPageSize) -> Unit,
   onSelectOutputFormat: (ScanOutputFormat) -> Unit,
   onToggleAutoEnhance: (Boolean) -> Unit,
+  onChooseCustomSaveFolder: () -> Unit,
+  onClearCustomSaveFolder: () -> Unit,
 ) {
   val settings = uiState.settings
   Card(
@@ -836,6 +1130,58 @@ private fun ScanSettingsCard(
         itemLabel = { it.label },
         onSelect = onSelectOutputFormat,
       )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          modifier = Modifier.weight(1f),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Icon(
+            imageVector = Icons.Default.FolderOpen,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+          )
+          Column {
+            Text("Default Save Location", style = MaterialTheme.typography.bodyMedium)
+            Text(
+              text =
+                if (settings.customSaveFolderLabel.isNotBlank())
+                  "App Library + ${settings.customSaveFolderLabel}"
+                else "App Library only (tap Choose Folder for custom directory)",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          if (settings.customSaveFolderUri.isNotBlank()) {
+            IconButton(
+              onClick = onClearCustomSaveFolder,
+              modifier = Modifier.size(48.dp).testTag("clear_save_folder_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "Reset save location to App Library only",
+              )
+            }
+          }
+          FilledTonalButton(
+            onClick = onChooseCustomSaveFolder,
+            modifier = Modifier.testTag("choose_save_folder_button"),
+          ) {
+            Text(if (settings.customSaveFolderUri.isNotBlank()) "Change" else "Choose Folder")
+          }
+        }
+      }
 
       HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 

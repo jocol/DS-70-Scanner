@@ -31,12 +31,14 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,6 +80,7 @@ fun ScansScreen(
   onClearAllScans: () -> Unit,
   onExportScanToUri: (ScanRecordEntity, Uri) -> Unit,
   onBuildShareIntent: (ScanRecordEntity) -> Result<Intent>,
+  onAddPagesToPdf: (ScanRecordEntity) -> Unit,
   onShowFeedback: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -189,6 +192,7 @@ fun ScansScreen(
               val ext = record.format.lowercase()
               exportLauncher.launch("${record.title}.$ext")
             },
+            onAddPages = { onAddPagesToPdf(record) },
             onEdit = { editingScan = record },
             onDelete = { onDeleteScan(record) },
           )
@@ -281,6 +285,21 @@ fun ScansScreen(
       confirmButton = {
         TextButton(onClick = { previewingScan = null }) { Text("Close") }
       },
+      dismissButton = {
+        if (target.format == ScanOutputFormat.PDF.name) {
+          FilledTonalButton(
+            onClick = {
+              previewingScan = null
+              onAddPagesToPdf(target)
+            },
+            modifier = Modifier.testTag("preview_add_pages_pdf_button"),
+          ) {
+            Icon(Icons.Default.NoteAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Add Pages")
+          }
+        }
+      },
     )
   }
 
@@ -310,6 +329,7 @@ private fun SavedScanCard(
   onPreview: () -> Unit,
   onShare: () -> Unit,
   onExport: () -> Unit,
+  onAddPages: () -> Unit,
   onEdit: () -> Unit,
   onDelete: () -> Unit,
 ) {
@@ -380,7 +400,23 @@ private fun SavedScanCard(
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          if (record.format == ScanOutputFormat.PDF.name) {
+            IconButton(
+              onClick = onAddPages,
+              modifier = Modifier.size(36.dp).testTag("add_pages_pdf_button_${record.id}"),
+            ) {
+              Icon(
+                Icons.Default.NoteAdd,
+                contentDescription = "Add pages to PDF",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+              )
+            }
+          }
           IconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
             Icon(Icons.Default.Share, contentDescription = "Share document", modifier = Modifier.size(18.dp))
           }
