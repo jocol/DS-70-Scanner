@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Seiko Epson Corp. Vendor ID 0x04B8 (1208) -->
+    <!-- Epson WorkForce DS-70 Product ID 0x016B (363) and related DS/ES sheet-fed USB scanners -->
+    <usb-device vendor-id="1208" product-id="363" />
+    <usb-device vendor-id="1208" />
+</resources>

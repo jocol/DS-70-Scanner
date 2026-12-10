@@ -1,0 +1,6 @@
+{
+  "name": "DS-70 Scanner",
+  "description": "Epson WorkForce DS-70 USB document scanner app with USB Host ESC/I-2 capture, no camera option, saved PDF/image scans, persistent error logging, and hardware diagnostics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

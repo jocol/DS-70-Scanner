@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">DS-70 Scanner</string>
+    <string name="nav_scanner">Scanner</string>
+    <string name="nav_scans">Scans</string>
+    <string name="nav_logs">Error Log</string>
+    <string name="nav_about">About</string>
+    <string name="scanner_subtitle">Epson WorkForce DS-70 • USB Host Only</string>
+    <string name="about_title">About DS-70 Scanner</string>
+    <string name="about_privacy_note">All scanned documents, USB scan presets, and diagnostic error logs are stored strictly on-device in local files, Room SQLite, and Preferences DataStore. Camera capture is completely disabled.</string>
+</resources>
